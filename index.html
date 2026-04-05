@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8">
+  <title>Smart Bus Tracking</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+  <!-- Leaflet -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css" />
+
+  <!-- Google 
+     Font -->
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+
+  <!-- CSS -->
+  <link rel="stylesheet" href="venkat.css">
+</head>
+
+<body>
+
+  <!-- HEADER -->
+  <header class="header">
+    <h2>🚌 Smart School Bus Safety & Tracking System</h2>
+    <div class="search">
+      <input type="text" placeholder="BUS-KA-04">
+      <button>TRACK</button>
+    </div>
+    <div class="header-date" id="headerDate"></div>
+    <div class="status">🟢 ONLINE</div>
+  </header>
+
+  <div class="container">
+
+    <!-- SIDEBAR -->
+    <aside class="sidebar">
+      <button>🏠 Dashboard</button>
+      <button>🔔 Alerts</button>
+      <button>⚙ Settings</button>
+    </aside>
+
+    <!-- LEFT PANEL -->
+    <div class="left-panel">
+      <h3>Bus Route Finder</h3>
+
+      <label>FROM</label>
+      <select id="from">
+        <option value="vaagdevi">Vaagdevi College of Engineering</option>
+        <option value="mgm">MGM Hospital, Hanamkonda</option>
+        <option value="rtc">RTC Cross Road</option>
+        <option value="lbnagar">LB Nagar</option>
+      </select>
+
+      <label>TO</label>
+      <select id="to">
+        <option value="mgm">MGM Hospital, Hanamkonda</option>
+        <option value="vaagdevi">Vaagdevi College of Engineering</option>
+        <option value="rtc">RTC Cross Road</option>
+        <option value="lbnagar">LB Nagar</option>
+      </select>
+
+      <button onclick="showRoute()">Show Route</button>
+      <button onclick="togglePassengers()" id="passengersBtn" class="passengers-btn">Show Passengers</button>
+
+      <!-- Passenger Details Panel (Hidden by default) -->
+      <div id="passengerPanel" class="passenger-panel">
+        <div class="panel-header">👥 Traveling Passengers</div>
+        <div id="passengerList" class="passenger-list">
+          <!-- Populated via JS -->
+        </div>
+      </div>
+    </div>
+
+    <!-- MAP -->
+    <div id="map">
+      <button id="followBtn" class="follow-btn" onclick="enableFollow(); this.style.display='none';">Follow Bus</button>
+    </div>
+
+    <!-- RIGHT PANEL -->
+    <div class="right-panel" id="rightPanel">
+
+      <!-- Speed Gauge -->
+      <div class="speed-section">
+        <div class="speed-icon">⚡</div>
+        <div class="speed-value"><span id="speedValue">0</span> <small>km/h</small></div>
+        <div class="speed-bar-container">
+          <div class="speed-bar" id="speedBar"></div>
+        </div>
+        <div class="speed-labels">
+          <span>0</span><span>40</span><span>60</span><span>80 km/h</span>
+        </div>
+      </div>
+
+      <!-- Bus Status -->
+      <div class="info-card">
+        <div class="info-card-header">
+          <span class="info-icon">🖥</span>
+          <span class="info-label">BUS STATUS</span>
+        </div>
+        <div class="info-value green" id="busStatus">Stopped</div>
+        <div class="info-sub" id="busStatusSub">Waiting for route</div>
+      </div>
+
+      <!-- GPS Signal -->
+      <div class="info-card">
+        <div class="info-card-header">
+          <span class="info-icon">📶</span>
+          <span class="info-label">GPS SIGNAL</span>
+        </div>
+        <div class="info-value green" id="gpsSignal">Strong</div>
+        <div class="info-sub">Satellites: 8–10</div>
+      </div>
+
+      <!-- Last Updated -->
+      <div class="info-card">
+        <div class="info-card-header">
+          <span class="info-icon">🕐</span>
+          <span class="info-label">LAST UPDATED</span>
+        </div>
+        <div class="info-value timer" id="lastUpdated">00:00:00</div>
+        <div class="info-sub" id="agoText">0s ago</div>
+      </div>
+
+      <!-- Bus ID -->
+      <div class="bus-id-row">
+        <span class="bus-id-label">Bus ID</span>
+        <span class="bus-id-value">BUS-KA-04</span>
+      </div>
+
+      <!-- Alert Notifications -->
+      <div class="alerts-section">
+        <div class="alerts-header">
+          <span>🔔 Alert Notifications <span class="alert-badge" id="alertBadge">0</span></span>
+          <button class="clear-btn" onclick="clearAlerts()">Clear all</button>
+        </div>
+        <div class="alerts-list" id="alertsList">
+          <p class="no-alerts">No alerts yet. Click "Show Route" to start.</p>
+        </div>
+      </div>
+
+    </div>
+
+  </div>
+
+  <!-- JS -->
+  <script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+  <script src="venkat.js"></script>
+
+  <!-- Socket.IO for live alerts & bus data -->
+  <script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
+  <script>
+    const BACKEND = 'http://localhost:5000';
+    const socket = io(BACKEND);
+    let liveAlerts = [];
+    let autoFollow = true; // Flag for auto-tracking the bus
+
+    function enableFollow() {
+      autoFollow = true;
+      document.getElementById('followBtn').style.display = 'none';
+    }
+
+    // Handle user interaction to pause auto-follow
+    if (typeof map !== 'undefined') {
+      map.on('movestart', function (e) {
+        if (e.originalEvent) {
+          autoFollow = false;
+          document.getElementById('followBtn').style.display = 'block';
+        }
+      });
+    }
+
+    // ── Live Bus Status via Socket ──
+    socket.on('busUpdate', function (bus) {
+      const lat = bus.position?.lat;
+      const lng = bus.position?.lng;
+
+      if (typeof ensureBusMarker === 'function' && lat != null && lng != null) {
+        ensureBusMarker([lat, lng]);
+      } else if (window.busMarker && lat != null && lng != null) {
+        window.busMarker.setLatLng([lat, lng]);
+      }
+
+      if (lat != null && lng != null) {
+        // Only pan if auto-follow is enabled
+        if (autoFollow) {
+          map.panTo([lat, lng], { animate: true, duration: 0.5, noMoveStart: true });
+        }
+        document.getElementById('headerDate');
+      }
+
+      const speed = bus.speed || 0;
+      const speedEl = document.getElementById('speedValue');
+      const barEl = document.getElementById('speedBar');
+      if (speedEl) speedEl.textContent = speed;
+      if (barEl) {
+        barEl.style.width = Math.min((speed / 80) * 100, 100) + '%';
+        barEl.className = 'speed-bar' + (speed > 60 ? ' warning' : '');
+      }
+
+      const statusEl = document.getElementById('busStatus');
+      const statusSub = document.getElementById('busStatusSub');
+      if (statusEl) {
+        statusEl.textContent = bus.status;
+        statusEl.className = 'info-value ' + (bus.status === 'Moving' ? 'green' : 'red');
+      }
+      if (statusSub) statusSub.textContent = bus.status === 'Moving' ? 'Bus is in transit' : 'Bus is currently stopped';
+
+      const gpsEl = document.getElementById('gpsSignal');
+      const gpsSub = document.querySelector('#gpsSignal + .info-sub');
+      if (gpsEl) {
+        gpsEl.textContent = bus.gpsSignal;
+        gpsEl.className = 'info-value ' + (bus.gpsSignal === 'Strong' ? 'green' : 'red');
+      }
+
+      const luEl = document.getElementById('lastUpdated');
+      if (luEl && bus.lastUpdated) {
+        const d = new Date(bus.lastUpdated);
+        const h = String(Math.floor(d / 3600000 % 24)).padStart(2, '0');
+        const m = String(Math.floor(d / 60000 % 60)).padStart(2, '0');
+        const s = String(Math.floor(d / 1000 % 60)).padStart(2, '0');
+        luEl.textContent = h + ':' + m + ':' + s;
+      }
+    });
+
+    // ── Live Alerts via Socket ──
+    socket.on('newAlert', function (alert) {
+      liveAlerts.unshift(alert);
+      if (liveAlerts.length > 20) liveAlerts.pop();
+      renderLiveAlerts();
+    });
+
+    // Load existing alerts on connect
+    fetch(BACKEND + '/api/status')
+      .then(function (r) { return r.json(); })
+      .then(function (data) {
+        if (data.alerts && data.alerts.length) {
+          liveAlerts = data.alerts;
+          renderLiveAlerts();
+        }
+      }).catch(function () { });
+
+    function renderLiveAlerts() {
+      var list = document.getElementById('alertsList');
+      var badge = document.getElementById('alertBadge');
+      if (!list) return;
+
+      if (badge) badge.textContent = liveAlerts.length;
+
+      if (liveAlerts.length === 0) {
+        list.innerHTML = '<p class="no-alerts">No alerts yet. Click "Show Route" to start.</p>';
+        return;
+      }
+
+      list.innerHTML = liveAlerts.map(function (a) {
+        var sevClass = a.severity === 'red' ? 'red' : 'yellow';
+        var sevLabel = a.severity === 'red' ? 'CRITICAL' : 'WARNING';
+        var icon = a.severity === 'red' ? '🚨' : '⚠️';
+        var d = new Date(a.timestamp);
+        var hh = String(Math.floor((Date.now() - d) / 3600000)).padStart(2, '0');
+        var mm = String(d.getMinutes()).padStart(2, '0');
+        var ss = String(d.getSeconds()).padStart(2, '0');
+        var timeStr = d.toLocaleTimeString('en-US', { hour12: false });
+        return '<div class="alert-item" data-id="' + a.id + '">' +
+          '<div class="alert-icon-wrap ' + sevClass + '">' + icon + '</div>' +
+          '<div class="alert-body">' +
+          '<div class="alert-title">' + a.type + ' <span class="sev ' + sevClass + '">' + sevLabel + '</span></div>' +
+          '<div class="alert-msg">' + a.message + '</div>' +
+          '<div class="alert-meta"><span>🕐 ' + timeStr + '</span><span>' + a.busId + '</span></div>' +
+          '</div>' +
+          '<button class="alert-dismiss" onclick="dismissLiveAlert(' + a.id + ')">✕</button>' +
+          '</div>';
+      }).join('');
+    }
+
+    function dismissLiveAlert(id) {
+      liveAlerts = liveAlerts.filter(function (a) { return a.id !== id; });
+      renderLiveAlerts();
+      fetch(BACKEND + '/api/alerts/clear', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: id })
+      }).catch(function () { });
+    }
+
+    // Override clearAlerts to also clear server-side
+    var _origClear = window.clearAlerts;
+    window.clearAlerts = function () {
+      liveAlerts = [];
+      renderLiveAlerts();
+      alertCount = 0;
+      fetch(BACKEND + '/api/alerts/clear-all', { method: 'POST' }).catch(function () { });
+    };
+  </script>
+</body>
+
+</html>

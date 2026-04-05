@@ -1,0 +1,10 @@
+/node_modules/
+.next/
+dist/
+.DS_Store
+.env
+.env.local
+.vercel
+build/
+.cache/
+
